@@ -5,61 +5,102 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/bootstrap.php';
 
-$message = '';
-$error = '';
+$errors = [];
+$success = false;
+
+$ip = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
+$rateKey = 'forgot-password:' . $ip;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    if (!Security::verifyToken($_POST['_token'] ?? null)) {
-        $error = 'Invalid security token. Refresh the page and try again.';
+    $email = trim(
+        is_string($_POST['email'] ?? null)
+            ? $_POST['email']
+            : ''
+    );
+
+    $csrfToken = $_POST['_token'] ?? null;
+
+    if (!Security::verifyToken(
+        is_string($csrfToken) ? $csrfToken : null
+    )) {
+        $errors[] = 'Your session expired. Please refresh the page.';
+    } elseif ($rateLimiter->tooManyAttempts($rateKey, 3, 900)) {
+        $errors[] = 'Too many requests. Please try again in 15 minutes.';
+    } elseif (!Validator::email($email)) {
+        $errors[] = 'Please enter a valid email address.';
     } else {
-        $email = trim((string) ($_POST['email'] ?? ''));
+        $rateLimiter->hit($rateKey);
 
-        if (!Validator::email($email)) {
-            $error = 'Please enter a valid email address.';
-        } else {
-            try {
-                $user = $userModel->findByEmail($email);
+        try {
+            $user = $userModel->findByEmail($email);
 
-                if ($user) {
-                    $token = $passwordReset->createToken((int) $user['id']);
-                    $link = rtrim(APP_URL, '/') . '/reset-password.php?token=' . urlencode($token);
+            if ($user && (bool) $user['email_verified']) {
+                $token = $passwordReset->createToken(
+                    (int) $user['id']
+                );
 
-                    $safeLink = Security::escape($link);
+                $resetUrl = rtrim(APP_URL, '/')
+                    . '/reset-password.php?token='
+                    . urlencode($token);
 
-                    $html = '
-                    <!DOCTYPE html>
-                    <html lang="en">
-                    <head>
-                        <meta charset="UTF-8">
-                    </head>
-                    <body style="margin:0;padding:35px 15px;background:#f5f6ef;font-family:Arial,sans-serif;color:#25291f;">
-                        <div style="max-width:520px;margin:auto;padding:35px;background:#ffffff;border:1px solid #e5e9db;border-radius:16px;">
-                            <h2 style="margin:0 0 15px;color:#526b2d;">Reset your password</h2>
-                            <p style="font-size:14px;line-height:1.8;color:#737967;">We received a request to reset your AuthDev password. Use the button below to continue.</p>
-                            <a href="' . $safeLink . '" style="display:inline-block;margin:20px 0;padding:14px 22px;background:#647d35;color:#ffffff;text-decoration:none;border-radius:9px;font-weight:bold;">Reset Password</a>
-                            <p style="font-size:12px;line-height:1.7;color:#888f7c;">This link expires in 30 minutes. If you did not request this, you can ignore this email.</p>
-                            <p style="margin-top:25px;font-size:12px;color:#a0a58f;">AUTHDEV</p>
+                $safeResetUrl = Security::escape($resetUrl);
+
+                $html = '
+                <!DOCTYPE html>
+                <html lang="en">
+                <head>
+                    <meta charset="UTF-8">
+                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                    <title>Password Reset</title>
+                </head>
+                <body style="margin:0;padding:40px 16px;background:#f3f4ef;font-family:Arial,sans-serif;color:#25291f;">
+                    <div style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;">
+                        <div style="padding:30px;background:#68734b;text-align:center;color:#ffffff;">
+                            <h1 style="margin:0;font-size:26px;">AuthDev</h1>
+                            <p style="margin:10px 0 0;color:#e8ebdf;">Password recovery</p>
                         </div>
-                    </body>
-                    </html>';
+                        <div style="padding:34px 30px;text-align:center;">
+                            <h2 style="margin:0 0 16px;">Reset your password</h2>
+                            <p style="line-height:1.7;color:#62675b;">
+                                We received a request to reset your AuthDev account password.
+                            </p>
+                            <a href="' . $safeResetUrl . '" style="display:inline-block;margin:20px 0;padding:14px 28px;background:#68734b;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold;">
+                                Reset Password
+                            </a>
+                            <p style="font-size:13px;color:#777d70;">
+                                This link expires in 30 minutes.
+                            </p>
+                            <p style="font-size:12px;color:#929687;">
+                                If you did not request this, you can safely ignore this email.
+                            </p>
+                        </div>
+                        <div style="padding:18px;text-align:center;background:#f7f8f4;color:#858a7c;font-size:12px;">
+                            AuthDev · Secure Authentication
+                        </div>
+                    </div>
+                </body>
+                </html>';
 
-                    $mailer->send(
-                        $user['email'],
-                        'Reset Your AuthDev Password',
-                        $html
-                    );
+                $sent = $mailer->send(
+                    (string) $user['email'],
+                    'Reset your AuthDev password',
+                    $html,
+                    'Reset your password: ' . $resetUrl
+                );
+
+                if (!$sent) {
+                    error_log('AuthDev could not send a password reset email.');
                 }
-
-                $message = 'If an account exists for this email, a password reset link has been sent.';
-            } catch (Throwable $exception) {
-                error_log($exception->getMessage());
-                $error = 'Unable to process your request right now. Please try again later.';
             }
+
+            $success = true;
+            $_SESSION['_token'] = bin2hex(random_bytes(32));
+        } catch (Throwable $exception) {
+            error_log('AuthDev password recovery error: ' . $exception->getMessage());
+            $errors[] = 'Something went wrong. Please try again later.';
         }
     }
 }
-
-$csrfToken = Security::token();
 
 ?>
 <!DOCTYPE html>
@@ -67,167 +108,176 @@ $csrfToken = Security::token();
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#f5f6ef">
+    <meta name="theme-color" content="#68734b">
     <title>Forgot Password | AuthDev</title>
     <style>
-        * { box-sizing: border-box; }
+        * {
+            box-sizing: border-box;
+        }
 
         body {
             margin: 0;
             min-height: 100vh;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 24px;
-            background: #f5f6ef;
-            color: #24271e;
+            display: grid;
+            place-items: center;
+            padding: 24px 16px;
+            background: #f3f4ef;
+            color: #25291f;
             font-family: Arial, sans-serif;
         }
 
         .card {
             width: 100%;
             max-width: 430px;
-            padding: 38px;
-            background: #ffffff;
-            border: 1px solid #e6e9dc;
-            border-radius: 20px;
-            box-shadow: 0 16px 45px rgba(40, 48, 25, 0.07);
+            padding: 36px;
+            background: #fff;
+            border: 1px solid #e6e8df;
+            border-radius: 16px;
+            box-shadow: 0 16px 45px rgba(35, 40, 25, .07);
         }
 
         .brand {
             margin-bottom: 30px;
-            color: #647d35;
-            font-size: 13px;
-            font-weight: bold;
-            letter-spacing: 2px;
+            text-align: center;
+            color: #68734b;
+            font-size: 27px;
+            font-weight: 700;
         }
 
         h1 {
             margin: 0 0 10px;
-            font-size: 26px;
-            letter-spacing: -0.5px;
+            font-size: 23px;
         }
 
-        .description {
-            margin: 0 0 28px;
-            color: #777d6b;
+        .subtitle {
+            margin: 0 0 25px;
+            color: #777d70;
             font-size: 14px;
-            line-height: 1.8;
+            line-height: 1.7;
         }
 
         label {
             display: block;
-            margin-bottom: 9px;
+            margin-bottom: 8px;
             font-size: 13px;
-            font-weight: bold;
+            font-weight: 600;
         }
 
         input {
             width: 100%;
-            padding: 14px;
-            border: 1px solid #e0e4d7;
-            border-radius: 10px;
+            height: 47px;
+            padding: 0 13px;
+            border: 1px solid #dfe2d7;
+            border-radius: 8px;
             outline: none;
             font-size: 14px;
-            transition: border-color 0.2s;
         }
 
         input:focus {
-            border-color: #829b51;
+            border-color: #68734b;
+            box-shadow: 0 0 0 3px rgba(104, 115, 75, .12);
         }
 
         button {
             width: 100%;
+            height: 48px;
             margin-top: 20px;
-            padding: 14px;
             border: 0;
-            border-radius: 10px;
-            background: #647d35;
-            color: #ffffff;
-            font-size: 14px;
-            font-weight: bold;
+            border-radius: 8px;
+            background: #68734b;
+            color: #fff;
+            font-size: 15px;
+            font-weight: 600;
             cursor: pointer;
         }
 
         button:hover {
-            background: #52692b;
+            background: #58633d;
         }
 
         .message {
-            margin-bottom: 20px;
+            margin-bottom: 18px;
             padding: 13px;
-            border-radius: 9px;
+            border-radius: 8px;
             font-size: 13px;
-            line-height: 1.7;
+            line-height: 1.6;
         }
 
         .success {
-            background: #edf4e5;
-            color: #496d25;
+            background: #edf4e7;
+            color: #45612e;
         }
 
         .error {
-            background: #faece9;
-            color: #a64b3f;
+            background: #fff0ee;
+            color: #a33c32;
         }
 
-        .back {
-            display: block;
-            margin-top: 24px;
+        .footer {
+            margin: 22px 0 0;
             text-align: center;
-            color: #647d35;
-            text-decoration: none;
             font-size: 13px;
         }
 
+        a {
+            color: #68734b;
+            text-decoration: none;
+            font-weight: 600;
+        }
+
         @media (max-width: 480px) {
-            .card { padding: 30px 22px; }
+            .card {
+                padding: 26px 20px;
+            }
         }
     </style>
 </head>
 <body>
     <main class="card">
-        <div class="brand">AUTHDEV</div>
+        <div class="brand">AuthDev</div>
 
         <h1>Forgot Password?</h1>
-        <p class="description">
-            Enter your email address and we'll send you a secure password reset link.
+        <p class="subtitle">
+            Enter your account email address. If an eligible account exists,
+            we will send you a password reset link.
         </p>
 
-        <?php if ($message !== ''): ?>
-            <div class="message success">
-                <?= Security::escape($message) ?>
-            </div>
-        <?php endif; ?>
-
-        <?php if ($error !== ''): ?>
+        <?php foreach ($errors as $error): ?>
             <div class="message error">
                 <?= Security::escape($error) ?>
             </div>
+        <?php endforeach; ?>
+
+        <?php if ($success): ?>
+            <div class="message success">
+                If an eligible account exists, a password reset email has been sent.
+                Please check your inbox.
+            </div>
+        <?php else: ?>
+            <form method="POST" action="">
+                <input
+                    type="hidden"
+                    name="_token"
+                    value="<?= Security::escape(Security::token()) ?>"
+                >
+
+                <label for="email">Email Address</label>
+                <input
+                    id="email"
+                    name="email"
+                    type="email"
+                    autocomplete="email"
+                    maxlength="255"
+                    required
+                >
+
+                <button type="submit">Send Reset Link</button>
+            </form>
         <?php endif; ?>
 
-        <form method="POST" action="forgot-password.php">
-            <input
-                type="hidden"
-                name="_token"
-                value="<?= Security::escape($csrfToken) ?>"
-            >
-
-            <label for="email">Email Address</label>
-            <input
-                type="email"
-                id="email"
-                name="email"
-                placeholder="you@example.com"
-                autocomplete="email"
-                maxlength="255"
-                required
-            >
-
-            <button type="submit">Send Reset Link</button>
-        </form>
-
-        <a class="back" href="login.php">Back to Login</a>
+        <p class="footer">
+            <a href="login.php">Back to Login</a>
+        </p>
     </main>
 </body>
 </html>
