@@ -1,3 +1,4 @@
+
 <?php
 
 declare(strict_types=1);
@@ -14,7 +15,8 @@ final class Auth
     public static function check(): bool
     {
         return isset($_SESSION['user_id'])
-            && filter_var($_SESSION['user_id'], FILTER_VALIDATE_INT) !== false;
+            && filter_var($_SESSION['user_id'], FILTER_VALIDATE_INT) !== false
+            && (int) $_SESSION['user_id'] > 0;
     }
 
     public static function id(): ?int
@@ -65,6 +67,7 @@ final class Auth
         $_SESSION['user_id'] = (int) $user['id'];
         $_SESSION['authenticated_at'] = time();
         $_SESSION['last_activity'] = time();
+        $_SESSION['_token'] = bin2hex(random_bytes(32));
     }
 
     public static function logout(): void
@@ -100,6 +103,12 @@ final class Auth
             self::logout();
             http_response_code(401);
             exit('Your session has expired.');
+        }
+
+        if (!self::user()) {
+            self::logout();
+            http_response_code(401);
+            exit('Account unavailable.');
         }
     }
 
