@@ -1,186 +1,251 @@
+
 <?php
 
 declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/bootstrap.php';
 
-$errors = [];
-$success = Auth::check();
+if (Auth::check()) {
+    if (Auth::refreshActivity()) {
+        header('Location: index.php');
+        exit;
+    }
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$success) {
-    $email = trim($_POST['email'] ?? '');
-    $password = $_POST['password'] ?? '';
-    $csrfToken = $_POST['_token'] ?? null;
-    $captchaResponse = $_POST['g-recaptcha-response'] ?? null;
+    Auth::logout();
+}
 
-    $ip = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
-    $loginKey = 'login:' . $ip . ':' . strtolower($email);
+$error = '';
+$email = '';
 
-    if (!Security::verifyToken($csrfToken)) {
-        $errors[] = 'Your session expired. Please refresh the page.';
+$rateKey = 'login:' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $email = trim((string) ($_POST['email'] ?? ''));
+    $password = (string) ($_POST['password'] ?? '');
+
+    if (!Security::verifyToken($_POST['_token'] ?? null)) {
+        $error = 'Invalid security token. Refresh the page and try again.';
+    } elseif ($rateLimiter->tooManyAttempts($rateKey, 5, 900)) {
+        $error = 'Too many login attempts. Please try again in 15 minutes.';
+    } elseif (!Validator::email($email) || $password === '') {
+        $rateLimiter->hit($rateKey);
+        $error = 'Invalid email or password.';
     } elseif (!$captcha->verify(
-        is_string($captchaResponse) ? $captchaResponse : null,
-        $ip
+        $_POST['g-recaptcha-response'] ?? null,
+        $_SERVER['REMOTE_ADDR'] ?? null
     )) {
-        $errors[] = 'Please complete the CAPTCHA verification.';
-    } elseif (!Validator::email($email)) {
-        $errors[] = 'Please enter a valid email address.';
-    } elseif ($rateLimiter->tooManyAttempts($loginKey, 5, 900)) {
-        $errors[] = 'Too many login attempts. Please try again in 15 minutes.';
+        $error = 'Please complete the security verification.';
     } else {
-        $rateLimiter->hit($loginKey);
+        try {
+            $user = $userModel->findByEmail($email);
 
-        $user = $userModel->findByEmail($email);
+            if (
+                !$user ||
+                !Security::verifyPassword($password, (string) $user['password'])
+            ) {
+                $rateLimiter->hit($rateKey);
+                $error = 'Invalid email or password.';
+            } elseif (!(bool) $user['email_verified']) {
+                $error = 'Please verify your email address before signing in.';
+            } else {
+                Auth::login((int) $user['id']);
+                $rateLimiter->clear($rateKey);
 
-        if (!$user || !Security::verifyPassword($password, $user['password'])) {
-            $errors[] = 'Invalid email address or password.';
-        } elseif (!(bool) $user['email_verified']) {
-            $errors[] = 'Please verify your email address before signing in.';
-        } else {
-            $rateLimiter->clear($loginKey);
-            Auth::login((int) $user['id']);
-            $_SESSION['_token'] = bin2hex(random_bytes(32));
-            $success = true;
+                header('Location: index.php');
+                exit;
+            }
+        } catch (Throwable $exception) {
+            error_log($exception->getMessage());
+            $error = 'Unable to sign in right now. Please try again later.';
         }
     }
 }
 
+$csrfToken = Security::token();
 $captchaConfig = require dirname(__DIR__) . '/config/captcha.php';
-$siteKey = $captchaConfig['site_key'];
+
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#68734b">
-    <title>Sign In | AuthDev</title>
+    <meta name="theme-color" content="#f5f6ef">
+    <title>Login | AuthDev</title>
     <script src="https://www.google.com/recaptcha/api.js" async defer></script>
     <style>
         * { box-sizing: border-box; }
+
         body {
             margin: 0;
             min-height: 100vh;
-            display: grid;
-            place-items: center;
-            padding: 28px 16px;
-            background: #f3f4ef;
-            color: #25291f;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+            background: #f5f6ef;
+            color: #24271e;
             font-family: Arial, sans-serif;
         }
+
         .card {
             width: 100%;
             max-width: 430px;
-            padding: 36px;
+            padding: 38px;
             background: #fff;
-            border: 1px solid #e6e8df;
-            border-radius: 16px;
-            box-shadow: 0 16px 45px rgba(35, 40, 25, .07);
+            border: 1px solid #e6e9dc;
+            border-radius: 20px;
+            box-shadow: 0 16px 45px rgba(40, 48, 25, .07);
         }
-        .brand { margin-bottom: 30px; text-align: center; }
-        .brand h1 { margin: 0; color: #68734b; font-size: 28px; }
-        .brand p { margin: 9px 0 0; color: #777d70; font-size: 14px; }
-        h2 { margin: 0 0 8px; font-size: 22px; }
-        .subtitle { margin: 0 0 26px; color: #777d70; font-size: 14px; }
-        label { display: block; margin: 17px 0 8px; font-size: 13px; font-weight: 600; }
+
+        .brand {
+            margin-bottom: 30px;
+            color: #647d35;
+            font-size: 13px;
+            font-weight: bold;
+            letter-spacing: 2px;
+        }
+
+        h1 {
+            margin: 0 0 10px;
+            font-size: 27px;
+        }
+
+        .description {
+            margin: 0 0 28px;
+            color: #777d6b;
+            font-size: 14px;
+            line-height: 1.8;
+        }
+
+        label {
+            display: block;
+            margin: 18px 0 9px;
+            font-size: 13px;
+            font-weight: bold;
+        }
+
         input {
             width: 100%;
-            height: 46px;
-            padding: 0 13px;
-            border: 1px solid #dfe2d7;
-            border-radius: 8px;
+            padding: 14px;
+            border: 1px solid #e0e4d7;
+            border-radius: 10px;
             outline: none;
             font-size: 14px;
         }
-        input:focus { border-color: #68734b; box-shadow: 0 0 0 3px rgba(104,115,75,.12); }
-        .forgot { display: block; margin-top: 12px; text-align: right; font-size: 13px; }
-        .captcha { margin: 22px 0; overflow-x: auto; }
+
+        input:focus {
+            border-color: #829b51;
+        }
+
+        .captcha {
+            margin-top: 22px;
+            overflow: hidden;
+        }
+
         button {
             width: 100%;
-            height: 48px;
+            margin-top: 22px;
+            padding: 14px;
             border: 0;
-            border-radius: 8px;
-            background: #68734b;
+            border-radius: 10px;
+            background: #647d35;
             color: #fff;
-            font-size: 15px;
-            font-weight: 600;
+            font-size: 14px;
+            font-weight: bold;
             cursor: pointer;
         }
-        button:hover { background: #58633d; }
-        .message {
-            margin: 0 0 18px;
-            padding: 13px 14px;
-            border-radius: 8px;
-            font-size: 13px;
-            line-height: 1.6;
+
+        button:hover {
+            background: #52692b;
         }
-        .error { background: #fff0ee; color: #a33c32; }
-        .success { background: #edf4e7; color: #45612e; }
-        .footer { margin: 24px 0 0; text-align: center; color: #777d70; font-size: 13px; }
-        a { color: #68734b; text-decoration: none; font-weight: 600; }
-        @media (max-width: 480px) { .card { padding: 26px 20px; } }
+
+        .error {
+            margin-bottom: 20px;
+            padding: 13px;
+            border-radius: 9px;
+            background: #faece9;
+            color: #a64b3f;
+            font-size: 13px;
+            line-height: 1.7;
+        }
+
+        .links {
+            display: flex;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-top: 24px;
+        }
+
+        .links a {
+            color: #647d35;
+            text-decoration: none;
+            font-size: 13px;
+        }
+
+        @media (max-width: 480px) {
+            .card { padding: 30px 22px; }
+        }
     </style>
 </head>
 <body>
     <main class="card">
-        <div class="brand">
-            <h1>AuthDev</h1>
-            <p>Secure authentication system</p>
-        </div>
+        <div class="brand">AUTHDEV</div>
 
-        <?php if ($success): ?>
-            <h2>Login Successful</h2>
-            <div class="message success">
-                You are now securely signed in to AuthDev.
+        <h1>Welcome Back</h1>
+        <p class="description">
+            Sign in to continue to your account.
+        </p>
+
+        <?php if ($error !== ''): ?>
+            <div class="error">
+                <?= Security::escape($error) ?>
             </div>
-            <p class="footer"><a href="logout.php">Sign out</a></p>
-        <?php else: ?>
-            <h2>Welcome back</h2>
-            <p class="subtitle">Sign in to continue.</p>
-
-            <?php foreach ($errors as $error): ?>
-                <div class="message error"><?= Security::escape($error) ?></div>
-            <?php endforeach; ?>
-
-            <form method="POST" action="">
-                <input type="hidden" name="_token" value="<?= Security::escape(Security::token()) ?>">
-
-                <label for="email">Email address</label>
-                <input
-                    id="email"
-                    name="email"
-                    type="email"
-                    autocomplete="email"
-                    required
-                    value="<?= Security::escape($_POST['email'] ?? '') ?>"
-                >
-
-                <label for="password">Password</label>
-                <input
-                    id="password"
-                    name="password"
-                    type="password"
-                    autocomplete="current-password"
-                    required
-                >
-
-                <a class="forgot" href="forgot-password.php">Forgot password?</a>
-
-                <div class="captcha">
-                    <?php if ($siteKey !== ''): ?>
-                        <div class="g-recaptcha" data-sitekey="<?= Security::escape($siteKey) ?>"></div>
-                    <?php else: ?>
-                        <div class="message error">CAPTCHA is not configured.</div>
-                    <?php endif; ?>
-                </div>
-
-                <button type="submit">Sign In</button>
-            </form>
-
-            <p class="footer">
-                Don't have an account? <a href="register.php">Create account</a>
-            </p>
         <?php endif; ?>
+
+        <form method="POST" action="login.php">
+            <input
+                type="hidden"
+                name="_token"
+                value="<?= Security::escape($csrfToken) ?>"
+            >
+
+            <label for="email">Email Address</label>
+            <input
+                type="email"
+                id="email"
+                name="email"
+                value="<?= Security::escape($email) ?>"
+                placeholder="you@example.com"
+                autocomplete="email"
+                maxlength="255"
+                required
+            >
+
+            <label for="password">Password</label>
+            <input
+                type="password"
+                id="password"
+                name="password"
+                autocomplete="current-password"
+                required
+            >
+
+            <div class="captcha">
+                <div
+                    class="g-recaptcha"
+                    data-sitekey="<?= Security::escape($captchaConfig['site_key']) ?>"
+                ></div>
+            </div>
+
+            <button type="submit">Sign In</button>
+        </form>
+
+        <div class="links">
+            <a href="forgot-password.php">Forgot Password?</a>
+            <a href="register.php">Create Account</a>
+        </div>
     </main>
 </body>
 </html>
