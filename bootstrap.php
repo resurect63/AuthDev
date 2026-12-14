@@ -1,3 +1,4 @@
+
 <?php
 
 declare(strict_types=1);
@@ -27,7 +28,7 @@ if (session_status() !== PHP_SESSION_ACTIVE) {
 $autoload = AUTHDEV_BASE . '/vendor/autoload.php';
 
 if (!is_file($autoload)) {
-    throw new RuntimeException('Composer dependencies are missing.');
+    throw new RuntimeException('Composer dependencies are missing. Run composer install.');
 }
 
 require_once $autoload;
@@ -47,10 +48,18 @@ $classes = [
 ];
 
 foreach ($classes as $class) {
-    require_once AUTHDEV_BASE . '/app/' . $class . '.php';
+    $file = AUTHDEV_BASE . '/app/' . $class . '.php';
+
+    if (!is_file($file)) {
+        throw new RuntimeException('Missing application file: ' . $class . '.php');
+    }
+
+    require_once $file;
 }
 
 $db = Database::connect();
+
+Auth::initialize($db);
 
 $userModel = new User($db);
 $rateLimiter = new RateLimiter($db);
