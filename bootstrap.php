@@ -24,18 +24,31 @@ if (session_status() !== PHP_SESSION_ACTIVE) {
     session_start();
 }
 
-require_once AUTHDEV_BASE . '/vendor/autoload.php';
+$autoload = AUTHDEV_BASE . '/vendor/autoload.php';
 
-require_once AUTHDEV_BASE . '/app/Database.php';
-require_once AUTHDEV_BASE . '/app/Security.php';
-require_once AUTHDEV_BASE . '/app/Auth.php';
-require_once AUTHDEV_BASE . '/app/User.php';
-require_once AUTHDEV_BASE . '/app/Validator.php';
-require_once AUTHDEV_BASE . '/app/Role.php';
-require_once AUTHDEV_BASE . '/app/RateLimiter.php';
-require_once AUTHDEV_BASE . '/app/Verification.php';
-require_once AUTHDEV_BASE . '/app/PasswordReset.php';
-require_once AUTHDEV_BASE . '/app/Mailer.php';
+if (!is_file($autoload)) {
+    throw new RuntimeException('Composer dependencies are missing.');
+}
+
+require_once $autoload;
+
+$classes = [
+    'Database',
+    'Security',
+    'Auth',
+    'User',
+    'Validator',
+    'Role',
+    'RateLimiter',
+    'Verification',
+    'PasswordReset',
+    'Mailer',
+    'Captcha',
+];
+
+foreach ($classes as $class) {
+    require_once AUTHDEV_BASE . '/app/' . $class . '.php';
+}
 
 $db = Database::connect();
 
@@ -44,3 +57,4 @@ $rateLimiter = new RateLimiter($db);
 $verification = new Verification($db);
 $passwordReset = new PasswordReset($db);
 $mailer = new Mailer();
+$captcha = new Captcha();
