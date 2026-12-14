@@ -1,0 +1,19 @@
+{
+    "name": "authdev/authdev",
+    "description": "Authentication and identity management system",
+    "type": "project",
+    "require": {
+        "php": "^8.2",
+        "ext-pdo": "*",
+        "ext-pdo_pgsql": "*",
+        "phpmailer/phpmailer": "^6.10"
+    },
+    "autoload": {
+        "classmap": [
+            "app/"
+        ]
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
